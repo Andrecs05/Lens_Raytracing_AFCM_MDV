@@ -99,7 +99,47 @@ def object_rays(object, aperture_radius, n_rays_per_pixel, channel=0):
                     rays.append((x, y, theta, intensity))
     return rays
 
-
+def infinity_object_rays(object, fov, aperture_radius=None, n_rays_per_pixel=1, channel=0, pointing=(0.0, 0.0)):
+    '''
+    Rays of an ObjectInfinity that fall inside the field of view of a telescope.
+    fov is the full field of view in radians as width and height.
+    pointing is where the optical axis looks in radians as x to the right and y upward.
+    Every pixel is one direction, so all the rays of one pixel are parallel to each other.
+    With one ray per pixel the ray enters on the optical axis.
+    With more rays the extra ones enter at random points of the aperture.
+    The slope of a ray is minus the direction of its pixel, because the light travels toward the telescope.
+    Returns the entrance x and y, the slopes in x and y and the intensity, all as numpy arrays.
+    '''
+    array = object.image_array
+    height, width = array.shape[:2]
+    p = object.pixel_angle
+    # center of the pointing in pixels, rows grow downward as in the image
+    cj = (width - 1) / 2 + pointing[0] / p
+    ci = (height - 1) / 2 - pointing[1] / p
+    # pixels whose angle from the optical axis is inside the field of view
+    j_lo = max(0, int(np.ceil(cj - fov[0] / (2 * p))))
+    j_hi = min(width - 1, int(np.floor(cj + fov[0] / (2 * p))))
+    i_lo = max(0, int(np.ceil(ci - fov[1] / (2 * p))))
+    i_hi = min(height - 1, int(np.floor(ci + fov[1] / (2 * p))))
+    empty = np.zeros(0)
+    if j_hi < j_lo or i_hi < i_lo:
+        return empty, empty, empty, empty, empty
+    patch = array[i_lo:i_hi + 1, j_lo:j_hi + 1]
+    if patch.ndim == 3:
+        patch = patch[:, :, channel]
+    ii, jj = np.nonzero(patch > 0)    # only pixels with light emit rays
+    intensity = patch[ii, jj].astype(float) / n_rays_per_pixel
+    slope_x = -(jj + j_lo - cj) * p
+    slope_y = -(ii + i_lo - ci) * p
+    if n_rays_per_pixel == 1:
+        return np.zeros(ii.size), np.zeros(ii.size), slope_x, slope_y, intensity
+    k = n_rays_per_pixel
+    slope_x, slope_y, intensity = np.repeat(slope_x, k), np.repeat(slope_y, k), np.repeat(intensity, k)
+    r = aperture_radius * np.sqrt(np.random.uniform(0, 1, slope_x.size))
+    phi = np.random.uniform(0, 2 * np.pi, slope_x.size)
+    x0, y0 = r * np.cos(phi), r * np.sin(phi)
+    x0[::k], y0[::k] = 0.0, 0.0    # the first ray of every pixel goes through the axis
+    return x0, y0, slope_x, slope_y, intensity
 
 
 

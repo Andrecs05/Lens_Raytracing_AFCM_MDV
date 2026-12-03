@@ -229,6 +229,34 @@ class OpticalSystem:
             output_image_array = rays_to_image_infinity(output_rays, cx, cy)  
             return output_image_array  # Return the resulting image array after processing through the system
 
+    def image_telescope(self, object, aperture_radius=None, n_rays_per_pixel=1, pointing=(0.0, 0.0), interpolation=False, min_intensity=30):
+        '''
+        Same idea as image_object but for an ObjectInfinity, so it works with angles.
+        The image is cut to the field of view of the telescope and every pixel sends rays in its own direction.
+        pointing is where the axis looks, given in the unit of the object as x to the right and y upward.
+        aperture_radius is only needed for more than one ray per pixel, and a telescope class may provide it.
+        Use interpolation when the pixels of the object are larger than the pixels of the sensor.
+        '''
+        fov = self.field_of_view()
+        if n_rays_per_pixel > 1 and aperture_radius is None:
+            aperture_radius = getattr(self, 'aperture_radius', None)
+            if aperture_radius is None:
+                raise ValueError("More than one ray per pixel needs an aperture_radius")
+        pointing = (object.to_radians(pointing[0]), object.to_radians(pointing[1]))
+        matrices = self.MRGB if self.color else [self.M]    # One matrix per color channel
+        images = []
+        for channel, M in enumerate(matrices):
+            x0, y0, slope_x, slope_y, intensity = infinity_object_rays(object, fov, aperture_radius, n_rays_per_pixel, channel=channel, pointing=pointing)
+            x_out = M[0, 0] * x0 + M[0, 1] * slope_x    # Position on the sensor plane
+            y_out = M[0, 0] * y0 + M[0, 1] * slope_y
+            angle_out = M[1, 0] * x0 + M[1, 1] * slope_x
+            output_rays = list(zip(x_out, y_out, angle_out, intensity))
+            image = rays_to_image(output_rays, M=M, sensor=self.sensor)
+            if interpolation:
+                image = _interpolate_sparse_channel(image, min_intensity=min_intensity)
+            images.append(image)
+        return np.stack(images, axis=-1) if self.color else images[0]
+
     def image_with_interpolation(self, image_array, pixel_size=None, infinity=False):
         if not infinity:
             output_image_array = self.image(image_array, pixel_size) 
@@ -255,6 +283,17 @@ class OpticalSystem:
         else:
             print("Invalid type specified. Please choose 'infinity' or 'object'.")
             return 
+
+    def field_of_view(self):
+        '''
+        Full field of view in radians as width and height.
+        It is set by the sensor size and the focal length of the system.
+        '''
+        if self.sensor is None:
+            raise ValueError("The field of view needs a Sensor added to the system")
+        f = abs(self.focal_length()[1] if self.color else self.focal_length())
+        width_px, height_px = self.sensor.resolution
+        return (width_px * self.sensor.pixel_size / f, height_px * self.sensor.pixel_size / f)
 
 class GalileanTelescope(OpticalSystem):
     def __init__(self, f1=100, f2=-20, lens1=None, lens2=None, magnification=None, color=False, material1=['NBK7'], material2=['NBK7']):
@@ -305,6 +344,47 @@ class KeplerianTelescope(OpticalSystem):
                 self.add_element(ThinLens(self.f1), material=material1)
                 self.add_element(FreeSpace(self.L))
                 self.add_element(ThinLens(self.f2), material=material2)
+
+class RuttenMaksutovTelescope(OpticalSystem):
+    def __init__(self, R1=-334.956, R2=-346.673, thickness=20.0, corrector_gap=605.8, R_primary=1592.2,
+                 mirror_spacing=589.7, image_distance=832.1, R_secondary=None, aperture_radius=100.262,
+                 sensor=None, color=False, material=['NBK7']):
+        '''
+        Rutten Maksutov Cassegrain with a meniscus corrector, a primary mirror and a separate secondary.
+        The defaults follow the f/15 Rumak table of Abdulrahman, Hasan and Aldeen, Ibn Al-Haitham Journal 37 (1) 2024.
+        R1 and R2 are the corrector radii, negative because their centers of curvature face the sky.
+        R_primary is positive for a concave mirror, since Mirror focuses for positive R.
+        R_secondary is negative for the convex secondary, and when it is None it is solved so the green focus lands on the sensor.
+        corrector_gap is the distance from the corrector back to the primary.
+        mirror_spacing is the distance from the primary to the secondary.
+        image_distance is the distance from the secondary to the sensor, which sits behind the primary.
+        aperture_radius is the entrance stop radius, used to sample rays across the aperture.
+        '''
+        super().__init__(color=color)
+        self.aperture_radius = aperture_radius
+        n_design = refractive_index(0.5876, material[0])
+        corrector = ThickLens(R1, R2, thickness, n_design)
+        if R_secondary is None:
+            R_secondary = self.solve_secondary_radius(corrector, corrector_gap, R_primary, mirror_spacing, image_distance)
+        self.R_secondary = R_secondary
+        self.add_element(corrector, material=material)
+        self.add_element(FreeSpace(corrector_gap))
+        self.add_element(Mirror(R_primary))
+        self.add_element(FreeSpace(mirror_spacing))
+        self.add_element(Mirror(R_secondary))
+        self.add_element(FreeSpace(image_distance))
+        if sensor is not None:
+            self.add_element(sensor)
+
+    @staticmethod
+    def solve_secondary_radius(corrector, corrector_gap, R_primary, mirror_spacing, image_distance):
+        '''
+        Secondary radius that focuses a collimated beam at image_distance behind the secondary.
+        It makes the height term of the full system matrix vanish.
+        '''
+        M = FreeSpace(mirror_spacing).matrix() @ Mirror(R_primary).matrix() @ FreeSpace(corrector_gap).matrix() @ corrector.matrix()
+        a, c = M[0, 0], M[1, 0]
+        return 2.0 / (1.0 / image_distance + c / a)
 
 class BrightFieldMicroscope(OpticalSystem):
     def __init__(self, objective_focal_length=4, eyepiece_focal_length=25, objective=None, eyepiece=None, magnification=None, color=False, material_objective=['NBK7'], material_eyepiece=['NBK7']):

@@ -122,6 +122,23 @@ class Object:
         self.distance = distance
         self.height = height
 
+class ObjectInfinity:
+    def __init__(self, image_array, angular_size, unit='deg'):
+        '''
+        Image of the sky as seen from the telescope, where every pixel is one direction.
+        image_array is the image, grayscale or RGB.
+        angular_size is the angular height of the whole image in the given unit.
+        unit is rad, deg, arcmin or arcsec.
+        The angular size is stored in radians and pixel_angle is the angle of one pixel.
+        '''
+        self.image_array = image_array
+        self.unit = unit
+        self._to_rad = {'rad': 1.0, 'deg': np.pi / 180, 'arcmin': np.pi / 10800, 'arcsec': np.pi / 648000}[unit]
+        self.angular_size = angular_size * self._to_rad
+        self.pixel_angle = self.angular_size / image_array.shape[0]
+    def to_radians(self, value):    # Convert an angle given in the unit of the object to radians
+        return value * self._to_rad
+
 class Sensor:
     def __init__(self, sensor_preset=None, pixel_size=None, resolution=None):
         '''
